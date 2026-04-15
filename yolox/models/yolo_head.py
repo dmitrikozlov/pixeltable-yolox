@@ -1,5 +1,6 @@
 # Copyright (c) Megvii Inc. All rights reserved.
 
+import contextlib
 import math
 from loguru import logger
 
@@ -173,10 +174,10 @@ class YoloxHead(nn.Module):
                 if self.use_l1:
                     batch_size = reg_output.shape[0]
                     hsize, wsize = reg_output.shape[-2:]
-                    reg_output = reg_output.view(
+                    reg_output = reg_output.reshape(
                         batch_size, 1, 4, hsize, wsize
                     )
-                    reg_output = reg_output.permute(0, 1, 3, 4, 2).reshape(
+                    reg_output = reg_output.permute(0, 1, 3, 4, 2).contiguous().reshape(
                         batch_size, -1, 4
                     )
                     origin_preds.append(reg_output.clone())
@@ -204,9 +205,9 @@ class YoloxHead(nn.Module):
             # [batch, n_anchors_all, 85]
             outputs = torch.cat(
                 [x.flatten(start_dim=2) for x in outputs], dim=2
-            ).permute(0, 2, 1)
+            ).permute(0, 2, 1).contiguous()
             if self.decode_in_inference:
-                return self.decode_outputs(outputs, dtype=xin[0].type())
+                return self.decode_outputs(outputs, ref_tensor=xin[0])
             else:
                 return outputs
 
@@ -218,30 +219,30 @@ class YoloxHead(nn.Module):
         hsize, wsize = output.shape[-2:]
         if grid.shape[2:4] != output.shape[2:4]:
             yv, xv = meshgrid([torch.arange(hsize), torch.arange(wsize)])
-            grid = torch.stack((xv, yv), 2).view(1, 1, hsize, wsize, 2).type(dtype)
+            grid = torch.stack((xv, yv), 2).reshape(1, 1, hsize, wsize, 2).to(dtype=output.dtype, device=output.device)
             self.grids[k] = grid
 
-        output = output.view(batch_size, 1, n_ch, hsize, wsize)
-        output = output.permute(0, 1, 3, 4, 2).reshape(
+        output = output.reshape(batch_size, 1, n_ch, hsize, wsize)
+        output = output.permute(0, 1, 3, 4, 2).contiguous().reshape(
             batch_size, hsize * wsize, -1
         )
-        grid = grid.view(1, -1, 2)
+        grid = grid.reshape(1, -1, 2)
         output[..., :2] = (output[..., :2] + grid) * stride
         output[..., 2:4] = torch.exp(output[..., 2:4]) * stride
         return output, grid
 
-    def decode_outputs(self, outputs, dtype):
+    def decode_outputs(self, outputs, ref_tensor=None):
         grids = []
         strides = []
         for (hsize, wsize), stride in zip(self.hw, self.strides):
             yv, xv = meshgrid([torch.arange(hsize), torch.arange(wsize)])
-            grid = torch.stack((xv, yv), 2).view(1, -1, 2)
+            grid = torch.stack((xv, yv), 2).reshape(1, -1, 2)
             grids.append(grid)
             shape = grid.shape[:2]
             strides.append(torch.full((*shape, 1), stride))
 
-        grids = torch.cat(grids, dim=1).type(dtype)
-        strides = torch.cat(strides, dim=1).type(dtype)
+        grids = torch.cat(grids, dim=1).to(dtype=ref_tensor.dtype, device=ref_tensor.device)
+        strides = torch.cat(strides, dim=1).to(dtype=ref_tensor.dtype, device=ref_tensor.device)
 
         outputs = torch.cat([
             (outputs[..., 0:2] + grids) * strides,
@@ -381,19 +382,19 @@ class YoloxHead(nn.Module):
 
         num_fg = max(num_fg, 1)
         loss_iou = (
-            self.iou_loss(bbox_preds.view(-1, 4)[fg_masks], reg_targets)
+            self.iou_loss(bbox_preds.reshape(-1, 4)[fg_masks], reg_targets)
         ).sum() / num_fg
         loss_obj = (
-            self.bcewithlog_loss(obj_preds.view(-1, 1), obj_targets)
+            self.bcewithlog_loss(obj_preds.reshape(-1, 1), obj_targets)
         ).sum() / num_fg
         loss_cls = (
             self.bcewithlog_loss(
-                cls_preds.view(-1, self.num_classes)[fg_masks], cls_targets
+                cls_preds.reshape(-1, self.num_classes)[fg_masks], cls_targets
             )
         ).sum() / num_fg
         if self.use_l1:
             loss_l1 = (
-                self.l1_loss(origin_preds.view(-1, 4)[fg_masks], l1_targets)
+                self.l1_loss(origin_preds.reshape(-1, 4)[fg_masks], l1_targets)
             ).sum() / num_fg
         else:
             loss_l1 = 0.0
@@ -469,7 +470,7 @@ class YoloxHead(nn.Module):
         if mode == "cpu":
             cls_preds_, obj_preds_ = cls_preds_.cpu(), obj_preds_.cpu()
 
-        with torch.cuda.amp.autocast(enabled=False):
+        with torch.amp.autocast("cuda", enabled=False) if torch.cuda.is_available() else contextlib.nullcontext():
             cls_preds_ = (
                 cls_preds_.float().sigmoid_() * obj_preds_.float().sigmoid_()
             ).sqrt()
@@ -495,10 +496,10 @@ class YoloxHead(nn.Module):
         del pair_wise_cls_loss, cost, pair_wise_ious, pair_wise_ious_loss
 
         if mode == "cpu":
-            gt_matched_classes = gt_matched_classes.cuda()
-            fg_mask = fg_mask.cuda()
-            pred_ious_this_matching = pred_ious_this_matching.cuda()
-            matched_gt_inds = matched_gt_inds.cuda()
+            gt_matched_classes = gt_matched_classes.to(bboxes_preds_per_image.device)
+            fg_mask = fg_mask.to(bboxes_preds_per_image.device)
+            pred_ious_this_matching = pred_ious_this_matching.to(bboxes_preds_per_image.device)
+            matched_gt_inds = matched_gt_inds.to(bboxes_preds_per_image.device)
 
         return (
             gt_matched_classes,

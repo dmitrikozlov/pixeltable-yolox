@@ -107,7 +107,8 @@ def train(config: YoloxConfig, args):
     # set environment variables for distributed training
     configure_nccl()
     configure_omp()
-    cudnn.benchmark = True
+    if torch.cuda.is_available():
+        cudnn.benchmark = True
 
     trainer = config.get_trainer(args)
     trainer.train()

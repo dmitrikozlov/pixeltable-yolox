@@ -55,7 +55,12 @@ class VocEvaluator:
             summary (sr): summary info of evaluation.
         """
         # TODO half to amp_test
-        tensor_type = torch.cuda.HalfTensor if half else torch.cuda.FloatTensor
+        if torch.cuda.is_available():
+            tensor_type = torch.cuda.HalfTensor if half else torch.cuda.FloatTensor
+            self._eval_device = "cuda"
+        else:
+            tensor_type = torch.HalfTensor if half else torch.FloatTensor
+            self._eval_device = "cpu"
         model = model.eval()
         if half:
             model = model.half()
@@ -79,7 +84,7 @@ class VocEvaluator:
 
         for cur_iter, (imgs, _, info_imgs, ids) in enumerate(progress_bar(self.dataloader)):
             with torch.no_grad():
-                imgs = imgs.type(tensor_type)
+                imgs = imgs.type(tensor_type).to(self._eval_device)
 
                 # skip the last iters since batchsize might be not enough for batch inference
                 is_time_record = cur_iter < len(self.dataloader) - 1
@@ -88,7 +93,7 @@ class VocEvaluator:
 
                 outputs = model(imgs)
                 if decoder is not None:
-                    outputs = decoder(outputs, dtype=outputs.type())
+                    outputs = decoder(outputs, ref_tensor=outputs)
 
                 if is_time_record:
                     infer_end = time_synchronized()
@@ -103,7 +108,7 @@ class VocEvaluator:
 
             data_list.update(self.convert_to_voc_format(outputs, info_imgs, ids))
 
-        statistics = torch.cuda.FloatTensor([inference_time, nms_time, n_samples])
+        statistics = torch.FloatTensor([inference_time, nms_time, n_samples])
         if distributed:
             data_list = gather(data_list, dst=0)
             data_list = ChainMap(*data_list)

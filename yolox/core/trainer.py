@@ -43,17 +43,24 @@ class Trainer:
 
         # training related attr
         self.max_epoch = config.max_epoch
-        self.amp_training = args.fp16
-        self.scaler = torch.cuda.amp.GradScaler(enabled=args.fp16)
         self.is_distributed = get_world_size() > 1
         self.rank = get_rank()
         self.local_rank = get_local_rank()
-        self.device = "cuda:{}".format(self.local_rank)
+
+        # Device selection: CUDA > CPU
+        if torch.cuda.is_available():
+            self.device = "cuda:{}".format(self.local_rank)
+        else:
+            self.device = "cpu"
+
+        # AMP is only supported on CUDA
+        self.amp_training = args.fp16 and self.device.startswith("cuda")
+        self.scaler = torch.amp.GradScaler("cuda", enabled=self.amp_training)
         self.use_model_ema = config.ema
         self.save_history_ckpt = config.save_history_ckpt
 
         # data/dataloader related attr
-        self.data_type = torch.float16 if args.fp16 else torch.float32
+        self.data_type = torch.float16 if self.amp_training else torch.float32
         self.input_size = config.input_size
         self.best_ap = 0
 
@@ -97,13 +104,13 @@ class Trainer:
         iter_start_time = time.time()
 
         inps, targets = self.prefetcher.next()
-        inps = inps.to(self.data_type)
-        targets = targets.to(self.data_type)
+        inps = inps.to(self.device).to(self.data_type)
+        targets = targets.to(self.device).to(self.data_type)
         targets.requires_grad = False
         inps, targets = self.exp.preprocess(inps, targets, self.input_size)
         data_end_time = time.time()
 
-        with torch.cuda.amp.autocast(enabled=self.amp_training):
+        with torch.amp.autocast(self.device if self.device.startswith("cuda") else "cpu", enabled=self.amp_training):
             outputs = self.model(inps, targets)
 
         loss = outputs["total_loss"]
@@ -133,7 +140,8 @@ class Trainer:
         logger.info("exp value:\n{}".format(self.exp))
 
         # model related init
-        torch.cuda.set_device(self.local_rank)
+        if torch.cuda.is_available():
+            torch.cuda.set_device(self.local_rank)
         model = self.exp.get_model()
         logger.info(
             "Model Summary: {}".format(get_model_info(model, self.exp.test_size))

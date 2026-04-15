@@ -192,10 +192,10 @@ class Focus(nn.Module):
 
     def forward(self, x):
         # shape of x (b,c,w,h) -> y(b,4c,w/2,h/2)
-        patch_top_left = x[..., ::2, ::2]
-        patch_top_right = x[..., ::2, 1::2]
-        patch_bot_left = x[..., 1::2, ::2]
-        patch_bot_right = x[..., 1::2, 1::2]
+        patch_top_left = x[..., ::2, ::2].contiguous()
+        patch_top_right = x[..., ::2, 1::2].contiguous()
+        patch_bot_left = x[..., 1::2, ::2].contiguous()
+        patch_bot_right = x[..., 1::2, 1::2].contiguous()
         x = torch.cat(
             (
                 patch_top_left,
