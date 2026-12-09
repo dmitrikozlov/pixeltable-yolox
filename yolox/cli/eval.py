@@ -13,7 +13,15 @@ from torch.nn.parallel import DistributedDataParallel as DDP
 
 from yolox.config import YoloxConfig
 from yolox.core import launch
-from yolox.utils import configure_module, configure_nccl, fuse_model, get_local_rank, get_model_info, setup_logger
+from yolox.utils import (
+    configure_module,
+    configure_nccl,
+    fuse_model,
+    get_local_rank,
+    get_model_info,
+    load_checkpoint,
+    setup_logger,
+)
 
 from .utils import parse_model_config_opts, resolve_config
 
@@ -119,7 +127,7 @@ def eval(config: YoloxConfig, args, num_gpu):
 
     rank = get_local_rank()
 
-    file_name = os.path.join(config.output_dir, args.experiment_name)
+    file_name = os.path.join(config.output_dir, args.name)
 
     if rank == 0:
         os.makedirs(file_name, exist_ok=True)
@@ -153,7 +161,7 @@ def eval(config: YoloxConfig, args, num_gpu):
             ckpt_file = args.ckpt
         logger.info("loading checkpoint from {}".format(ckpt_file))
         loc = "cuda:{}".format(rank)
-        ckpt = torch.load(ckpt_file, map_location=loc)
+        ckpt = load_checkpoint(ckpt_file, map_location=loc)
         model.load_state_dict(ckpt["model"])
         logger.info("loaded checkpoint done.")
 
@@ -169,9 +177,10 @@ def eval(config: YoloxConfig, args, num_gpu):
             not args.fuse and not is_distributed and args.batch_size == 1
         ), "TensorRT model is not support model fusing and distributed inferencing!"
         trt_file = os.path.join(file_name, "model_trt.pth")
-        assert os.path.exists(
-            trt_file
-        ), "TensorRT model is not found!\n Run tools/trt.py first!"
+        assert os.path.exists(trt_file), (
+            f"TensorRT model not found at {trt_file}. "
+            "pixeltable-yolox does not ship a TensorRT exporter; build it with torch2trt first."
+        )
         model.head.decode_in_inference = False
         decoder = model.head.decode_outputs
     else:

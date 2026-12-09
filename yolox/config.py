@@ -55,6 +55,12 @@ class YoloxConfig:
     val_ann: str = "instances_val2017.json"
     # name of annotation file for testing
     test_ann: str = "instances_test2017.json"
+    # subdirectory of data_dir containing training images
+    train_img_dir: str = "train2017"
+    # subdirectory of data_dir containing validation images
+    val_img_dir: str = "val2017"
+    # subdirectory of data_dir containing test images
+    test_img_dir: str = "test2017"
 
     # --------------- transform config ----------------- #
     # prob of applying mosaic aug
@@ -120,13 +126,15 @@ class YoloxConfig:
 
     @classmethod
     def get_named_config(cls, name: str) -> Optional[YoloxConfig]:
-        return _NAMED_CONFIG.get(name.replace('-', '_'))
+        config_class = _NAMED_CONFIG_CLASSES.get(name.replace('-', '_'))
+        # a new instance per call: get_model() caches the model on the config
+        return None if config_class is None else config_class()
 
     def validate(self):
         h, w = self.input_size
         assert h % 32 == 0 and w % 32 == 0, "input size must be multiples of 32"
 
-    def update(self, opts: dict[str, str]):
+    def update(self, opts: dict[str, Any]):
         for k, v in opts.items():
             # only update value with same key
             if hasattr(self, k):
@@ -144,13 +152,24 @@ class YoloxConfig:
                         v = [src_item_type(t) for t in v]
 
                 if src_value is not None and src_type != type(v):
-                    try:
-                        v = src_type(v)
-                    except Exception:
-                        v = ast.literal_eval(v)
+                    if src_type is bool:
+                        if not isinstance(v, str):
+                            raise ValueError(f'Invalid boolean value for {k}: {v}')
+
+                        normalized = v.strip().lower()
+                        if normalized == 'true':
+                            v = True
+                        elif normalized == 'false':
+                            v = False
+                        else:
+                            raise ValueError(f'Invalid boolean value for {k}: {v}')
+                    else:
+                        try:
+                            v = src_type(v)
+                        except Exception:
+                            v = ast.literal_eval(v)
 
                 if k == 'seed':
-                    # Special handling for seed, which has a default of None
                     v = int(v)
                 setattr(self, k, v)
             else:
@@ -190,6 +209,7 @@ class YoloxConfig:
         return CocoDataset(
             data_dir=self.data_dir,
             json_file=self.train_ann,
+            name=self.train_img_dir,
             img_size=self.input_size,
             preproc=TrainTransform(
                 max_labels=50,
@@ -355,7 +375,7 @@ class YoloxConfig:
         return CocoDataset(
             data_dir=self.data_dir,
             json_file=self.val_ann if not testdev else self.test_ann,
-            name="val2017" if not testdev else "test2017",
+            name=self.val_img_dir if not testdev else self.test_img_dir,
             img_size=self.test_size,
             preproc=ValTransform(legacy=legacy),
         )
@@ -463,7 +483,7 @@ class YoloxNano(YoloxConfig):
         self.enable_mixup = False
 
 
-_NAMED_CONFIG: dict[str, YoloxConfig] = {
-    config.name: config
-    for config in (YoloxS(), YoloxM(), YoloxL(), YoloxX(), YoloxTiny(), YoloxNano())
+_NAMED_CONFIG_CLASSES: dict[str, type[YoloxConfig]] = {
+    config_class().name: config_class
+    for config_class in (YoloxS, YoloxM, YoloxL, YoloxX, YoloxTiny, YoloxNano)
 }
